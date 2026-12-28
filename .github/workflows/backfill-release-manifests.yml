@@ -1,0 +1,33 @@
+name: Backfill Release Manifests
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tags:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - id: read
+        run: |
+          python3 -m pip install PyYAML
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, yaml
+          with open('.github/release/manifest-backfill.yml') as stream:
+              tags = yaml.safe_load(stream)['tags']
+          if not isinstance(tags, list) or not tags:
+              raise ValueError("Expected a nonempty tag list")
+          print("tags=" + json.dumps(tags))
+          PY
+    outputs:
+      tags: ${{ steps.read.outputs.tags }}
+  recover:
+    needs: tags
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/merge-manifest.yml
+    with:
+      include: ${{ needs.tags.outputs.tags }}

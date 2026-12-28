@@ -12,9 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-24.04-ppc64le
             arch: ppc64le
-          - os: ubuntu-24.04
+          - os: ubuntu-24.04-s390x
             arch: s390x
           - os: ubuntu-latest
             arch: x64
@@ -22,6 +22,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+      - name: Verify runner architecture
+        run: |
+          host=$(uname -m)
+          if [[ "$host" == x86_64 ]]; then host=x64; fi
+          test "$host" = "${{ matrix.arch }}"
+
       - name: Set up Python
         uses: IBM/setup-python-pz@main
         with:

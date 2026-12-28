@@ -1,86 +1,61 @@
-name: Reusable Release Python Tar
-
+name: Publish Python tarballs
 on:
   workflow_call:
     inputs:
       tag:
-        description: "Release tag (e.g., 3.13.3)"
-        required: true
         type: string
-      files:
-        description: "Glob pattern(s) for release files"
-        required: false
-        type: string
-        default: |
-          ./artifact/**/*.tar.gz
-          ./artifact/**/*.json
-          ./artifact/**/*.log
-    secrets:
-      GH_TOKEN:
         required: true
 
 permissions:
-  contents: write # Required for creating releases
-  actions: read   # Required for downloading artifacts
+  contents: write
+  actions: read
 
 jobs:
-  release-assets-and-generate-json:
+  publish:
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Download all build artifacts
-        uses: actions/download-artifact@v8
+      - uses: actions/checkout@v6
+      - name: Check for successful builds before downloading
+        id: artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+            jq -s --arg prefix "python-tar-$TAG-" '[.[].artifacts[] | select(.expired == false and (.name | startswith($prefix)))] | length')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [[ "$count" == 0 ]]; then
+            echo "No successful builds for $TAG. Skipping publication." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/download-artifact@v8
+        if: steps.artifacts.outputs.count != '0'
         with:
-          path: ./artifact
+          path: artifact
           pattern: python-tar-${{ inputs.tag }}-*
-          merge-multiple: true
-
-      - name: List downloaded files (debugging step)
-        run: ls -R ./artifact
-
-      - name: Release all .tar.gz files
-        id: create_release
-        uses: softprops/action-gh-release@v3
+          merge-multiple: false
+      - name: Validate tarballs and security reports
+        if: steps.artifacts.outputs.count != '0'
+        env:
+          EXPECTED: ${{ steps.artifacts.outputs.count }}
+        run: python3 .github/scripts/stage_release.py
+      - uses: softprops/action-gh-release@v3
+        if: steps.artifacts.outputs.count != '0'
         with:
           tag_name: ${{ inputs.tag }}
           name: Release ${{ inputs.tag }}
-          files: ${{ inputs.files }}
-          draft: false
-          prerelease: false
-          token: ${{ secrets.GH_TOKEN }}
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install poetry
-          poetry install --no-interaction --no-ansi
-
-      - name: Generate partial manifest
-        id: generate_manifest
+          prerelease: ${{ contains(inputs.tag, '-') }}
+          fail_on_unmatched_files: true
+          files: publish/*
+      - name: Verify published tarballs against GitHub
+        if: steps.artifacts.outputs.count != '0'
         env:
-          ASSETS_JSON: ${{ steps.create_release.outputs.assets }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          REPO_NAME="${{ github.repository }}" && REPO_NAME="${REPO_NAME##*/}"
-          poetry run python .github/scripts/generate_partial_manifest.py \
-            --tag "${{ inputs.tag }}" \
-            --owner "${{ github.repository_owner }}" \
-            --repo "${REPO_NAME}" \
-            --assets "$ASSETS_JSON" \
-            > manifest-part-${{ inputs.tag }}.json
-
-          echo "Generated Manifest Content:"
-          cat manifest-part-${{ inputs.tag }}.json
-
-      - name: Upload partial manifest artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: manifest-part-${{ inputs.tag }}
-          path: manifest-part-${{ inputs.tag }}.json
-          retention-days: 1
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          for file in publish/*.tar.gz; do
+            jq -e --arg name "${file##*/}" --argjson size "$(stat -c %s "$file")" \
+              'any(.assets[]; .name == $name and .size == $size and .state == "uploaded")' \
+              "$RUNNER_TEMP/release.json"
+          done

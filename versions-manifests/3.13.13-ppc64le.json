@@ -10,6 +10,13 @@
         "platform": "linux",
         "platform_version": "22.04",
         "download_url": "https://github.com/IBM/python-versions-pz/releases/download/3.13.13/python-3.13.13-linux-22.04-ppc64le.tar.gz"
+      },
+      {
+        "filename": "python-3.13.13-linux-24.04-ppc64le.tar.gz",
+        "platform": "linux",
+        "platform_version": "24.04",
+        "arch": "ppc64le",
+        "download_url": "https://github.com/IBM/python-versions-pz/releases/download/3.13.13/python-3.13.13-linux-24.04-ppc64le.tar.gz"
       }
     ]
   }

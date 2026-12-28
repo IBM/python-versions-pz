@@ -1,0 +1,18 @@
+name: Load release inventory
+description: Read published assets and upstream versions into temporary files
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.13'
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        python -m pip install --retries 2 requests PyYAML
+        gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+          jq -s 'add' > "$RUNNER_TEMP/releases.json"
+        curl -fsSL --retry 2 --max-time 60 \
+          https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json \
+          -o "$RUNNER_TEMP/upstream.json"

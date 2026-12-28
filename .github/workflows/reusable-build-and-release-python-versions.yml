@@ -6,6 +6,12 @@ permissions:
 on:
   workflow_call:
     inputs:
+      source:
+        required: true
+        type: string
+      powershell:
+        required: true
+        type: string
       arch:
         required: true
         type: string
@@ -24,14 +30,16 @@ jobs:
     runs-on: ${{ inputs.runner-label }}
     steps:
       - name: Checkout this repo
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@v6
 
       - name: Ensure make is installed
         run: |
           if ! command -v make > /dev/null; then
             sudo apt-get update && sudo apt-get install -y make
           fi
+
+      - name: Check architecture patch
+        run: test -s "PowerShell/patch/powershell-${{ inputs.arch }}-${{ inputs.powershell }}.patch"
 
       - name: Ensure Docker CLI is available
         run: |
@@ -49,16 +57,22 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           DOCKER_BUILDKIT: 1
         run: |
-          make CONTAINER_ENGINE="sudo docker" PYTHON_VERSION=${{ inputs.tag }} ARCH=${{ inputs.arch }} UBUNTU_VERSION=${{ inputs.platform-version }}
+          test "$(uname -m)" = "${{ inputs.arch }}"
+          scripts/retry-network.sh make CONTAINER_ENGINE="sudo docker" \
+            ACTIONS_PYTHON_VERSIONS="${{ inputs.source }}" POWERSHELL_VERSION="${{ inputs.powershell }}" \
+            PYTHON_VERSION="${{ inputs.tag }}" ARCH="${{ inputs.arch }}" UBUNTU_VERSION="${{ inputs.platform-version }}"
 
-
-      - name: List output files
-        run: ls -l python-versions/output
+      - name: Smoke test the built image
+        run: |
+          sudo docker run --rm "python:${{ inputs.tag }}-ubuntu-${{ inputs.platform-version }}-${{ inputs.arch }}" \
+            python3 -c 'import ssl, ctypes, platform; assert platform.machine() == "${{ inputs.arch }}"'
 
       - name: "Upload artifacts: tar & security reports"
         uses: actions/upload-artifact@v4
         with:
           name: python-tar-${{ inputs.tag }}-${{ inputs.arch }}-${{ inputs.platform-version }}
+          if-no-files-found: error
+          overwrite: true
           path: |
             python-versions/output/python-${{ inputs.tag }}-linux-${{ inputs.platform-version }}-${{ inputs.arch }}.tar.gz
             python-versions/output/trivy-python-${{ inputs.tag }}-linux-${{ inputs.platform-version }}-${{ inputs.arch }}-vuln.json

@@ -1,0 +1,36 @@
+name: Validate release automation without publishing
+on:
+  push:
+    branches: ['ci/validate-release-*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/inventory
+      - name: Verify shared PowerShell inputs
+        run: scripts/powershell-prereqs.sh
+      - name: Check discovery and manifest recovery
+        shell: bash
+        run: |
+          python .github/scripts/release_inventory.py matching --inventory "$RUNNER_TEMP/releases.json" --upstream "$RUNNER_TEMP/upstream.json"
+          python .github/scripts/release_inventory.py check --inventory "$RUNNER_TEMP/releases.json"
+          git init --bare -b main "$RUNNER_TEMP/isolated.git"
+          git remote set-url origin "$RUNNER_TEMP/isolated.git"
+          git push origin HEAD:main
+          rm versions-manifests/3.13.13-ppc64le.json
+          git -c user.name=Test -c user.email=test@example.invalid commit -am 'Simulate missing metadata'
+          for pass in 1 2; do
+            python .github/scripts/release_inventory.py sync --inventory "$RUNNER_TEMP/releases.json" --upstream "$RUNNER_TEMP/upstream.json"
+            python .github/scripts/release_inventory.py check --inventory "$RUNNER_TEMP/releases.json"
+            scripts/publish-manifests.sh
+            git rev-parse HEAD > "$RUNNER_TEMP/pass-$pass"
+          done
+          cmp "$RUNNER_TEMP/pass-1" "$RUNNER_TEMP/pass-2"
+          test "$(git --git-dir="$RUNNER_TEMP/isolated.git" rev-parse main)" = "$(git rev-parse HEAD)"
+      - name: Check incident lifecycle with a mock GitHub API
+        run: node --test tests/ci-incidents.test.cjs

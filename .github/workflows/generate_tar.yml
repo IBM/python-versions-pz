@@ -1,13 +1,20 @@
 name: Generate PowerShell Tar
 # This workflow intentionally does not use workflow_dispatch inputs to comply with policy.
 # To specify a custom PowerShell tag, create a one-line file at
-# .github/release/powershell-tag-override.txt (e.g., v7.5.2). If absent, uses default v7.5.2.
+# .github/release/powershell-tag-override.txt (e.g., v7.5.2). If absent, uses the Makefile default.
 
 permissions:
   contents: write
 
 on:
   workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: [.github/release/powershell-tag-override.txt]
+
+concurrency:
+  group: generate-powershell-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   generate-tar:
@@ -21,21 +28,8 @@ jobs:
       - name: Determine PowerShell tag to use
         id: get_tag
         run: |
-          # Optional file-based override to keep functionality without inputs
-          override_file=".github/release/powershell-tag-override.txt"
-          default_tag="v7.5.2"
-          
-          if [ -f "$override_file" ]; then
-            override_tag=$(sed -n '1p' "$override_file" | tr -d '\r')
-            if [ -n "$override_tag" ]; then
-              echo "Found override tag in $override_file: $override_tag"
-              echo "pwsh_tag=$override_tag" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          
-          echo "Using default tag: $default_tag"
-          echo "pwsh_tag=$default_tag" >> "$GITHUB_OUTPUT"
+          tag=$(scripts/powershell-prereqs.sh --version)
+          echo "pwsh_tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Clone PowerShell repository
         run: |
@@ -78,7 +72,7 @@ jobs:
 
   extract-tar:
     needs: generate-tar
-    name: Extract PowerShell Tar on different architecture
+    name: Validate generated archive in a clean checkout
     runs-on: ubuntu-latest
 
     steps:
@@ -94,21 +88,8 @@ jobs:
       - name: Determine PowerShell tag to use
         id: get_tag_extract
         run: |
-          # Optional file-based override to keep functionality without inputs
-          override_file=".github/release/powershell-tag-override.txt"
-          default_tag="v7.5.2"
-          
-          if [ -f "$override_file" ]; then
-            override_tag=$(sed -n '1p' "$override_file" | tr -d '\r')
-            if [ -n "$override_tag" ]; then
-              echo "Found override tag in $override_file: $override_tag"
-              echo "pwsh_tag=$override_tag" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          
-          echo "Using default tag: $default_tag"
-          echo "pwsh_tag=$default_tag" >> "$GITHUB_OUTPUT"
+          tag=$(scripts/powershell-prereqs.sh --version)
+          echo "pwsh_tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Clone PowerShell repository
         run: |
@@ -125,11 +106,11 @@ jobs:
         run: |
           sdk_version="$(jq -r '.sdk.version' "pwsh-src/global.json")"
           echo "Detected SDK version: $sdk_version"
-          echo "sdk_version=$sdk_version" >> $GITHUB_OUTPUT
+          echo "sdk_version=$sdk_version" >> "$GITHUB_OUTPUT"
 
       - name: Install detected dotnet SDK version
         run: |
-          curl -sSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+          curl -fsSL --retry 2 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
           chmod +x dotnet-install.sh
           ./dotnet-install.sh --version "${{ steps.detect-sdk.outputs.sdk_version }}" --install-dir "$HOME/.dotnet"
           echo "$HOME/.dotnet" >> "$GITHUB_PATH"
@@ -144,7 +125,7 @@ jobs:
             armv7l) rid_arch="arm" ;;
             *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
           esac
-          echo "rid_arch=$rid_arch" >> $GITHUB_OUTPUT
+          echo "rid_arch=$rid_arch" >> "$GITHUB_OUTPUT"
 
       - name: Build PowerShell with dotnet
         run: |

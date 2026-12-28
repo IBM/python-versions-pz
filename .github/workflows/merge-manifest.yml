@@ -1,59 +1,71 @@
 name: Merge Manifest
+on:
+  push:
+    branches: [main]
+    paths: ['versions-manifests/*.json']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      include:
+        type: string
+        default: '[]'
+  pull_request:
+    paths:
+      - versions-manifest.json
+      - versions-manifests/**
+      - .github/scripts/**
+      - .github/workflows/merge-manifest.yml
+      - .github/actions/inventory/**
 
 permissions:
-  contents: write
-
-on:
-  workflow_dispatch:
+  contents: read
 
 jobs:
-  merge-manifest:
+  audit:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    concurrency:
-      group: main-manifest-merge
-      cancel-in-progress: true
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-
-      - name: Fetch and pull with rebase
-        run: |
-          git fetch --all
-          git pull --rebase
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - uses: actions/checkout@v6
         with:
-          python-version: '3.13'
+          persist-credentials: false
+      - uses: ./.github/actions/inventory
+      - run: python .github/scripts/release_inventory.py check --inventory "$RUNNER_TEMP/releases.json"
 
-      - name: Install Python dependencies
+  reconcile:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: manifest-writer
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - uses: ./.github/actions/inventory
+      - name: Reconcile both manifest layers and validate
+        shell: bash
+        env:
+          SELECTED: ${{ inputs.include || '[]' }}
         run: |
-          pip install --upgrade pip
-          pip install poetry
-          poetry install --no-interaction --no-ansi
-
-      - name: Download upstream versions-manifest.json
-        run: |
-          curl -sSL -o versions-manifest.json "https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
-
-      - name: Merge all arch-specific manifests into main manifest
-        run: |
-          for manifest_file in versions-manifests/*.json; do
-            if [ -f "$manifest_file" ]; then
-              echo "Merging $manifest_file into versions-manifest.json"
-              poetry run python .github/scripts/manifest_tools.py merge versions-manifest.json "$manifest_file" versions-manifest.json
-            fi
-          done
-
-
-      - name: Set git user
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-      - name: Commit and push main manifest
-        run: |
-          git add versions-manifest.json
-          git commit -s -m "Update main manifest [skip ci]" || echo "No changes to commit"
-          git push
+          python .github/scripts/release_inventory.py sync --include "$SELECTED" \
+            --inventory "$RUNNER_TEMP/releases.json" --upstream "$RUNNER_TEMP/upstream.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          python .github/scripts/release_inventory.py check --inventory "$RUNNER_TEMP/releases.json"
+      - name: Publish validated manifests together
+        id: publish
+        run: scripts/publish-manifests.sh
+      - uses: peter-evans/create-pull-request@v7
+        if: steps.publish.outputs.fallback == 'true'
+        with:
+          branch: automation/release-manifests
+          base: main
+          signoff: true
+          commit-message: Reconcile published Python assets and upstream manifests
+          title: Reconcile Python release manifests
+          body: Generated from the published release inventory and upstream Python versions. Both manifest layers were validated before opening this PR.
+          add-paths: |
+            versions-manifest.json
+            versions-manifests/*.json

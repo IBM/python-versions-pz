@@ -1,190 +1,98 @@
 name: Release Matching Python Tags
-# This workflow intentionally does not use workflow_dispatch inputs to comply with policy.
-# To control which tags to release, create a one-line file at
-# .github/release/python-tag-filter.yml (e.g., 3.13.*). If absent/empty, it
-# derives a filter from the latest version (e.g., 3.13.*).
-
 on:
-  # Inputs must be empty to comply with policy
-  workflow_dispatch: {}
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        default: matching
   push:
-    paths:
-      - .github/release/python-tag-filter.yml
+    branches: [main]
+    paths: [.github/release/python-tag-filter.yml]
+  schedule:
+    - cron: '17 4 * * *'
 
 permissions:
-  contents: write    # Required for release workflow to push manifest and assets
-  actions: write     # Required for calling reusable workflows
+  contents: read
+  actions: read
 
-# Ensure only one release-matching run per ref executes at a time (builds are expensive).
 concurrency:
-  group: release-matching-${{ github.ref }}
+  group: python-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  get-tags:
+  plan:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
-      tags_json: ${{ steps.collect.outputs.tags_json }}
+      cells: ${{ steps.plan.outputs.cells }}
+      pending: ${{ steps.plan.outputs.pending }}
+      selected: ${{ steps.plan.outputs.selected }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
-
-      - name: Install Python dependencies
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/inventory
+      - id: plan
+        shell: bash
+        env:
+          MODE: ${{ github.event_name == 'schedule' && 'discover' || inputs.mode || 'matching' }}
+          PYTHON_SERIES: ${{ vars.PYTHON_SERIES }}
+          AUTO_RELEASE: ${{ vars.AUTO_RELEASE }}
         run: |
-          pip install --upgrade pip
-          pip install poetry
-          poetry install --no-interaction --no-ansi
+          python .github/scripts/release_inventory.py "$MODE" \
+            --inventory "$RUNNER_TEMP/releases.json" --upstream "$RUNNER_TEMP/upstream.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Get Python tags matching filter
-        id: collect
-        run: |
-          # Parse YAML filter file
-          filter_file=".github/release/python-tag-filter.yml"
-          VERSION_FILTER=""
-          RELEASE_TYPES="stable"
-          
-          if [ -f "$filter_file" ]; then
-            # Use Python to parse YAML (within poetry environment)
-            read VERSION_FILTER RELEASE_TYPES < <(poetry run python << 'EOF'
-          import yaml
-          import sys
-          
-          try:
-              with open('.github/release/python-tag-filter.yml', 'r') as f:
-                  config = yaml.safe_load(f)
-                  if config:
-                      version = config.get('version', '').strip()
-                      release_types = config.get('release_types', ['stable'])
-                      # Normalize release_types to space-separated string
-                      if isinstance(release_types, list):
-                          release_types = ' '.join(release_types)
-                      print(f"{version} {release_types}")
-          except Exception as e:
-              print(f"Error parsing YAML: {e}", file=sys.stderr)
-              sys.exit(1)
-          EOF
-            )
-          fi
-          
-          # If no filter provided, derive from latest version
-          if [ -z "$VERSION_FILTER" ]; then
-            LATEST=$(poetry run python .github/scripts/get_python_version.py --latest --release-types stable)
-            echo "No filter supplied, fetched latest tag: $LATEST"
-            # Convert latest version like 3.13.3 to 3.13.*
-            VERSION_FILTER=$(echo "$LATEST" | sed -E 's/\.[0-9]+$/.*/')
-            echo "Derived filter: $VERSION_FILTER"
-            RELEASE_TYPES="stable"
-          fi
-          
-          echo "Using version filter: $VERSION_FILTER"
-          echo "Using release types: $RELEASE_TYPES"
-          
-          TAGS=$(poetry run python .github/scripts/get_python_version.py --list --filter "$VERSION_FILTER" --release-types $RELEASE_TYPES)
-          echo "Raw tags found:"
-          echo "$TAGS"
+  prerequisites:
+    needs: plan
+    if: needs.plan.outputs.cells != '' && needs.plan.outputs.cells != '[]'
+    runs-on: ubuntu-latest
+    outputs:
+      powershell: ${{ steps.check.outputs.powershell_version }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: check
+        run: scripts/powershell-prereqs.sh --shared >> "$GITHUB_OUTPUT"
 
-          TAGS_JSON=$(echo "$TAGS" | jq -R -s -c 'split("\n") | map(select(length > 0))')
-          echo "Tags JSON for matrix:"
-          echo "$TAGS_JSON"
-
-          echo "tags_json=$TAGS_JSON" >> "$GITHUB_OUTPUT"
-
-  build-and-release-matrix:
-    needs: get-tags
+  build:
+    name: Build ${{ matrix.tag }} on ${{ matrix.ubuntu }} ${{ matrix.arch }}
+    needs: [plan, prerequisites]
+    if: needs.plan.outputs.cells != '' && needs.plan.outputs.cells != '[]'
     strategy:
-      fail-fast: false # Allow other builds to continue even if a sibling fails
-      max-parallel: 8 # Reduce concurrent jobs to limit load on runners
+      fail-fast: false
+      max-parallel: 8
       matrix:
-        tag: ${{ fromJson(needs.get-tags.outputs.tags_json) }}
-        platform-version: ['26.04', '24.04', '22.04']
-        arch: ['s390x', 'ppc64le']
+        include: ${{ fromJSON(needs.plan.outputs.cells) }}
     uses: ./.github/workflows/reusable-build-and-release-python-versions.yml
     with:
+      powershell: ${{ needs.prerequisites.outputs.powershell }}
       arch: ${{ matrix.arch }}
       tag: ${{ matrix.tag }}
-      platform-version: ${{ matrix['platform-version'] }}
-      runner-label: ${{ format('ubuntu-{0}-{1}', matrix['platform-version'] == '26.04' && '24.04' || matrix['platform-version'], matrix.arch) }}
+      source: ${{ matrix.source }}
+      platform-version: ${{ matrix.ubuntu }}
+      runner-label: ${{ format('ubuntu-{0}-{1}', matrix.ubuntu == '26.04' && '24.04' || matrix.ubuntu, matrix.arch) }}
 
-
-  release-assets:
-    needs: [build-and-release-matrix, get-tags]
-    if: always() && !cancelled()
+  publish:
+    needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.build.result != 'skipped' &&
+      needs.plan.outputs.pending != '' && needs.plan.outputs.pending != '[]'
     permissions:
       contents: write
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        tag: ${{ fromJson(needs.get-tags.outputs.tags_json) }}
+        tag: ${{ fromJSON(needs.plan.outputs.pending) }}
     uses: ./.github/workflows/reusable-release-python-tar.yml
     with:
       tag: ${{ matrix.tag }}
-    secrets:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  update-manifests:
-    needs: release-assets
-    if: always() && needs.release-assets.result != 'skipped' && needs.release-assets.result != 'cancelled'
-    runs-on: ubuntu-latest
+  reconcile:
+    needs: [plan, publish]
+    if: "!cancelled() && needs.plan.result == 'success'"
     permissions:
       contents: write
-      actions: read
-    concurrency:
-      group: manifests-${{ github.ref }} # Shared with release-latest so manifest pushes serialize
-      cancel-in-progress: false
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Download partial manifest artifacts # Pull manifest-part-* artifacts from successful release jobs
-        continue-on-error: true # Some matrix legs may fail and omit artifacts
-        uses: actions/download-artifact@v8
-        with:
-          path: manifest-parts
-          pattern: manifest-part-*
-          merge-multiple: true
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install poetry
-          poetry install --no-interaction --no-ansi
-
-      - name: Apply partial manifests # Convert partial JSON blobs into tracked versions-manifests/*.json
-        run: |
-          poetry run python .github/scripts/apply_partial_manifests.py \
-            --partials-dir manifest-parts \
-            --manifest-dir versions-manifests
-
-      - name: Commit manifest updates
-        id: commit_manifests
-        run: |
-          if git status --porcelain -- versions-manifests | grep .; then
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add versions-manifests/*.json
-            git commit -s -m "Apply manifest partials [skip ci]"
-            echo "committed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No manifest changes detected"
-            echo "committed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Push manifest updates
-        if: steps.commit_manifests.outputs.committed == 'true'
-        run: |
-          # Keep locally generated manifest files when resolving conflicts
-          git pull --rebase --strategy=recursive --strategy-option=ours
-          git push
+      pull-requests: write
+    uses: ./.github/workflows/merge-manifest.yml
+    with:
+      include: ${{ needs.plan.outputs.selected || '[]' }}

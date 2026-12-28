@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Iterable, List, Tuple
 
 from manifest_tools import update_version
+from generate_partial_manifest import parse_filename
 
 REQUIRED_FIELDS = {"version", "filename", "arch", "platform", "download_url"}
 
@@ -21,7 +22,10 @@ def load_entries(file_path: Path) -> List[dict]:
 
 
 def valid_entry(entry: dict) -> bool:
-    return REQUIRED_FIELDS.issubset(entry.keys())
+    if not isinstance(entry, dict) or not REQUIRED_FIELDS.issubset(entry):
+        return False
+    parsed = parse_filename(entry["filename"])
+    return bool(parsed and all(entry.get(k) == v for k, v in parsed.items()))
 
 
 def ensure_manifest_file(manifest_file: Path) -> None:
@@ -45,7 +49,7 @@ def apply_entries(entries: Iterable[Tuple[Path, dict]], manifest_dir: Path) -> i
             platform=entry["platform"],
             download_url=entry["download_url"],
             platform_version=entry.get("platform_version"),
-            stable=True,
+            stable="-" not in entry["version"],
         )
         applied += 1
         print(f"Applied entry from {file_path.name} to {manifest_file}")

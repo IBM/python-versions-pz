@@ -1,0 +1,7 @@
+# Tags whose arch-specific manifests (versions-manifests/<tag>-<arch>.json)
+# should be regenerated from the assets of the already published GitHub release.
+# Used by the "Backfill Release Manifests" workflow.
+#
+# 3.11.17: the 24.04 ppc64le manifest entry was lost after a re-run of the release workflow.
+tags:
+  - 3.11.17

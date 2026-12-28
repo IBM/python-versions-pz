@@ -28,17 +28,34 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
+      - name: Verify runner architecture
+        run: |
+          host=$(uname -m)
+          if [[ "$host" == x86_64 ]]; then host=x64; fi
+          test "$host" = "${{ matrix.arch }}"
+
       - name: Set up Python
         uses: IBM/setup-python-pz@main
         with:
           python-version: "3.13"
           architecture: ${{ matrix.arch }}
 
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/pypoetry/artifacts
+          key: dependencies-${{ matrix.arch }}-3.13-${{ hashFiles('poetry.lock') }}
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install poetry
-          poetry install --with dev
+          scripts/retry-network.sh poetry install --with dev --no-interaction
+
+      - name: Test incident reporting
+        if: matrix.arch == 'x64'
+        run: node --test tests/ci-incidents.test.cjs
 
       - name: Run tests
         run: poetry run pytest

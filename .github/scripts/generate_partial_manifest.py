@@ -1,5 +1,6 @@
 import argparse
 import json
+import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -48,8 +49,10 @@ def strip_known_wrappers(filename: str) -> str:
 def parse_filename(filename: str) -> Optional[Dict[str, str]]:
     """Extract platform metadata from a release asset filename."""
     stripped = strip_known_wrappers(filename)
-    parts = stripped.split("-")
-    if len(parts) < 4:
+    parts = stripped.rsplit("-", 3)
+    if (len(parts) != 4 or not re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?", parts[0])
+            or parts[1] != "linux" or not re.fullmatch(r"\d{2}\.\d{2}", parts[2])
+            or parts[3] not in ("ppc64le", "s390x")):
         return None
 
     return {
@@ -75,7 +78,7 @@ def build_manifest_entries(tag: str, assets: List[Dict[str, Any]], owner: str, r
             continue
 
         parsed = parse_filename(name)
-        if not parsed:
+        if not parsed or parsed["version"] != tag or not name.startswith("python-"):
             errors.append(f"Filename parsing failed for asset '{name}'")
             continue
 

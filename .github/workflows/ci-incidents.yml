@@ -1,0 +1,39 @@
+name: Track CI failures
+on:
+  workflow_run:
+    workflows:
+      - Release Matching Python Tags
+      - Release Latest Python Tag
+      - Validate PowerShell Patches
+      - Generate PowerShell Tar
+      - Merge Manifest
+      - Backfill Release Manifests
+      - Run Tests
+      - Run Python Sample (ppc64le, s390x)
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  track:
+    if: >-
+      vars.CI_INCIDENTS != 'false' &&
+      contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    concurrency:
+      group: incidents-${{ github.event.workflow_run.workflow_id }}-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}-${{ github.event.workflow_run.event == 'pull_request' }}
+      cancel-in-progress: false
+    steps:
+      # workflow_run uses the default branch SHA. Never load the triggering PR's code or artifacts.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            await require('./.github/scripts/ci-incidents.cjs')({github, context})
